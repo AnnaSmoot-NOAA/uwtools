@@ -11,6 +11,7 @@ import shutil
 import signal
 import socket
 from copy import deepcopy
+from datetime import time, timedelta
 from pathlib import Path
 from threading import Event, Thread, current_thread
 from time import sleep
@@ -18,17 +19,24 @@ from typing import TYPE_CHECKING, cast
 
 try:
     from ecflow import (  # type: ignore[import-untyped]
+        Autoarchive,
+        Autocancel,
         Client,
+        Clock,
+        Cron,
+        Date,
         Defs,
         DState,
         Family,
         Late,
         Node,
         RepeatDate,
+        RepeatDateList,
         RepeatDateTime,
         RepeatDay,
         RepeatEnumerated,
         RepeatInteger,
+        RepeatString,
         Suite,
         Task,
     )
@@ -48,8 +56,10 @@ from uwtools.scheduler import JobScheduler
 from uwtools.strings import STR
 from uwtools.utils.file import writable
 from uwtools.utils.processing import run_shell_cmd
+from uwtools.utils.time import to_datetime
 
 if TYPE_CHECKING:
+    from datetime import date, datetime
     from subprocess import Popen
     from types import FrameType
 
@@ -231,7 +241,7 @@ class _ECFlowDef:
 
     # Private
 
-    def _add_node(  # noqa: PLR0912
+    def _add_node(  # noqa: PLR0912, PLR0915
         self,
         config: dict,
         node: Node,
@@ -261,6 +271,21 @@ class _ECFlowDef:
                 case STR.tasks:
                     self._expand_block(subconfig, name, Task, node, refs)
                 # Node attribute cases
+                case STR.autoarchive:
+                    node.add_autoarchive(self._autoarchive(subconfig))
+                case STR.autocancel:
+                    node.add_autocancel(self._autocancel(subconfig))
+                case STR.clock:
+                    node.add_clock(Clock(subconfig == STR.hybrid))
+                case STR.cron:
+                    for entry in subconfig:
+                        node.add_cron(self._cron(entry))
+                case STR.date:
+                    for date in subconfig:
+                        node.add_date(Date(date))
+                case STR.day:
+                    for day in subconfig:
+                        node.add_day(day)
                 case STR.defstatus:
                     node.add_defstatus(getattr(DState, subconfig))
                 case STR.events:
@@ -283,6 +308,12 @@ class _ECFlowDef:
                     self._add_repeat(subconfig, name, node)
                 case STR.script:
                     self._prepare_ecf_script(subconfig, node)
+                case STR.time:
+                    for time in subconfig:
+                        node.add_time(time)
+                case STR.today:
+                    for today in subconfig:
+                        node.add_today(today)
                 case STR.trigger:
                     node.add_trigger(subconfig)
                 case STR.vars:
@@ -304,14 +335,34 @@ class _ECFlowDef:
         match name:
             case STR.date:
                 repeat = RepeatDate
-            case STR.datelist | STR.enumerated | STR.string:
-                repeat = RepeatEnumerated
+                config = config.copy()
+                for key in (STR.start, STR.end):
+                    config[key] = _yyyymmdd(config[key], f"repeat_date {key}")
+            case STR.datelist:
+                repeat = RepeatDateList
+                config = config.copy()
+                config[STR.list] = [
+                    _yyyymmdd(x, f"repeat_datelist list[{i}]")
+                    for i, x in enumerate(config[STR.list])
+                ]
             case STR.datetime:
                 repeat = RepeatDateTime
+                config = config.copy()
+                for key in (STR.start, STR.end):
+                    dt = to_datetime(config[key])
+                    if dt.microsecond:
+                        msg = "repeat_datetime %s: time must have whole-second precision, not %s"
+                        raise UWConfigError(msg % (key, dt.isoformat()))
+                    config[key] = dt.strftime("%Y%m%dT%H%M%S")
+                config[STR.step] = _hhmmss(config.get(STR.step, "24:00:00"))
             case STR.day:
                 repeat = RepeatDay
+            case STR.enumerated:
+                repeat = RepeatEnumerated
             case STR.int:
                 repeat = RepeatInteger
+            case STR.string:
+                repeat = RepeatString
         # The schema-checked config blocks for each of these will be the variable and either the
         # start/end/[step] keys or the list key. Since they must be passed as positional arguments,
         # ensure their order is either (argument, start, end, [step]) or (argument, list).
@@ -338,6 +389,44 @@ class _ECFlowDef:
                     self._add_node(subconfig, _node(Suite, name), self._d)
                 case STR.suites:
                     self._expand_block(subconfig, name, Suite, self._d)
+
+    def _autoarchive(self, config: dict) -> Autoarchive:
+        """
+        Build an autoarchive attribute from its configuration.
+
+        :param config: Configuration for the autoarchive ('days' or 'time', plus optional flags).
+        """
+        idle = config.get(STR.idle, False)
+        if (days := config.get(STR.days)) is not None:
+            return Autoarchive(days, idle)
+        hour, minute, relative = self._time_and_relative(config)
+        return Autoarchive(hour, minute, relative, idle)
+
+    def _autocancel(self, config: dict) -> Autocancel:
+        """
+        Build an autocancel attribute from its configuration.
+
+        :param config: Configuration for the autocancel ('days' or 'time', plus optional flags).
+        """
+        if (days := config.get(STR.days)) is not None:
+            return Autocancel(days)
+        hour, minute, relative = self._time_and_relative(config)
+        return Autocancel(hour, minute, relative)
+
+    def _cron(self, config: str | dict) -> Cron:
+        """
+        Build a cron attribute from its configuration.
+
+        :param config: A time string, or a mapping with 'time' and optional day/month filters.
+        """
+        if isinstance(config, str):
+            return Cron(config)
+        kwargs = {
+            k: config[k]
+            for k in (STR.days_of_week, STR.days_of_month, STR.months)
+            if config.get(k) is not None
+        }
+        return Cron(config[STR.time], **kwargs)
 
     def _expand_block(
         self,
@@ -414,6 +503,21 @@ class _ECFlowDef:
         name = parts[1] if len(parts) > 1 else ""
         return tag, name
 
+    @staticmethod
+    def _time_and_relative(config: dict) -> tuple[int, int, bool]:
+        """
+        Parse the hour, minute, and relativity of an autoarchive/autocancel time config.
+
+        A leading '+' on the time, or a true 'relative' flag, selects relative mode.
+
+        :param config: Configuration containing a 'time' value and optional 'relative' flag.
+        :return: The hour, minute, and whether the time is relative.
+        """
+        value = config[STR.time]
+        hour, minute = value.lstrip("+").split(":")
+        relative = value.startswith("+") or config.get(STR.relative, False)
+        return int(hour), int(minute), relative
+
 
 class _ServerThread(Thread):
     """
@@ -451,6 +555,23 @@ def _client(port: int, insecure: bool, prefix: str | None) -> Client:
             else:
                 os.environ[STR.ECF_SSL] = val
     return c
+
+
+def _hhmmss(value: str | timedelta) -> str:
+    """
+    Return an HH:MM:SS string, where hours have at least 2 digits, and minutes and seconds 2.
+
+    :param value: An hours:minutes:seconds string, or a timedelta.
+    :raises UWConfigError: If the value is not a positive whole number of seconds.
+    """
+    if isinstance(value, str):
+        hours, minutes, seconds = map(int, value.split(":"))
+        value = timedelta(hours=hours, minutes=minutes, seconds=seconds)
+    if value <= timedelta(0) or value.microseconds:
+        msg = "repeat_datetime step must be a positive whole number of seconds, not %s" % value
+        raise UWConfigError(msg)
+    seconds = int(value.total_seconds())
+    return "%02d:%02d:%02d" % (seconds // 3600, seconds % 3600 // 60, seconds % 60)
 
 
 def _node(cls: type[Node], name: str) -> Node:
@@ -681,3 +802,19 @@ def _ssl_provision() -> None:
     _ssl_generate_cert(_SSL_DIR / _SSL_CERT, _SSL_DIR / _SSL_KEY)
     _ssl_generate_dhparam(_SSL_DIR / _SSL_DHPARAM)
     log.info("SSL certificate files written to %s", _SSL_DIR)
+
+
+def _yyyymmdd(value: str | date | datetime, where: str) -> int:
+    """
+    Convert an ISO8601 date or datetime value to a YYYYMMDD integer.
+
+    :param value: The value to convert.
+    :param where: A description of the value's location, for error reporting.
+    :return: The YYYYMMDD integer.
+    :raises UWConfigError: If the value has a time other than 00:00:00.
+    """
+    dt = to_datetime(value)
+    if dt.time() != time.min:
+        msg = "%s: time must be 00:00:00, not %s" % (where, dt.isoformat())
+        raise UWConfigError(msg)
+    return int(dt.strftime("%Y%m%d"))

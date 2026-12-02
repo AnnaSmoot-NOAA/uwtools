@@ -4,18 +4,26 @@ Helpers for working with time values.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta
+
+from uwtools.exceptions import UWConfigError
 
 ISO8601FMT = "%Y-%m-%dT%H:%M:%S"
 
 
-def to_datetime(value: str | datetime) -> datetime:
+def to_datetime(value: str | date | datetime) -> datetime:
     if isinstance(value, datetime):
         return value
-    return datetime.fromisoformat(value).replace(tzinfo=None)
+    if isinstance(value, date):
+        return datetime.combine(value, time.min)
+    try:
+        return datetime.fromisoformat(value).replace(tzinfo=None)
+    except ValueError as e:
+        msg = "Converting '%s': %s" % (value, str(e))
+        raise UWConfigError(msg) from e
 
 
-def to_iso8601(value: str | datetime) -> str:
+def to_iso8601(value: str | date | datetime) -> str:
     return to_datetime(value).strftime(ISO8601FMT)
 
 

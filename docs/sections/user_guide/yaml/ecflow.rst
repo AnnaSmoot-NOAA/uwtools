@@ -175,6 +175,91 @@ A mapping of variable name/value pairs to set as ecFlow edit variables on the no
 
 See :ref:`this section <ecflow_suite_level_vars>` for more information on ``ECF_`` and other variables that can be set on nodes to override those set at the suite level.
 
+Scheduling Attributes
+^^^^^^^^^^^^^^^^^^^^^^
+
+The following time- and calendar-based attributes control when nodes run. Except where noted, each may be set on suite, family, or task nodes. The ``time:``, ``today:``, ``date:``, ``day:``, and ``cron:`` attributes each take a list of values, so a node may carry several of each.
+
+``autoarchive:``
+
+Automatically archives a completed (or idle) suite or family to disk to reduce checkpoint size (see :ecflow:`ecflow.Autoarchive <python_api/reference/Autoarchive.html>`). Specify exactly one of ``days:`` (an integer) or ``time:`` (an ``HH:MM`` string, optionally prefixed with ``+`` for a time relative to node state). The optional ``relative:`` (boolean, for the ``time:`` form) and ``idle:`` (boolean; when true, also archive queued or aborted nodes) flags default to ``false``. For example:
+
+.. code-block:: yaml
+
+   family_cycle:
+     autoarchive:
+       days: 2
+
+``autocancel:``
+
+Automatically deletes a node some time after it completes (see :ecflow:`ecflow.Autocancel <python_api/reference/Autocancel.html>`). Specify exactly one of ``days:`` (an integer) or ``time:`` (an ``HH:MM`` string, optionally prefixed with ``+`` for a time relative to completion). The optional ``relative:`` (boolean, for the ``time:`` form) flag defaults to ``false``. For example:
+
+.. code-block:: yaml
+
+   task_cleanup:
+     autocancel:
+       days: 3
+
+``clock:``
+
+Sets the suite clock (see :ecflow:`ecflow.Clock <python_api/reference/Clock.html>`). **Only valid on a suite.** Accepts ``real`` (the clock follows real time) or ``hybrid`` (the suite date does not advance). For example:
+
+.. code-block:: yaml
+
+   suite_rtaigfs:
+     clock: real
+
+``cron:``
+
+A repeating time dependency (see :ecflow:`ecflow.Cron <python_api/reference/Cron.html>`). Each entry is either an ecFlow time string (e.g. ``14:00``, or a ``start end increment`` series) or a mapping with a required ``time:`` plus optional ``days_of_week:`` (integers 0-6, Sunday-Saturday), ``days_of_month:`` (integers 1-31), and ``months:`` (integers 1-12). For example:
+
+.. code-block:: yaml
+
+   task_housekeeping:
+     cron:
+       - time: "14:00"
+         days_of_week: [1, 3, 5]
+
+``date:``
+
+A date dependency (see :ecflow:`ecflow.Date <python_api/reference/Date.html>`). Each value is a ``day.month.year`` string in which any field may be ``*`` to wildcard it (e.g. ``1.*.*`` for the first of every month). For example:
+
+.. code-block:: yaml
+
+   task_monthly:
+     date:
+       - "1.*.*"
+
+``day:``
+
+A day-of-week dependency (see :ecflow:`ecflow.Day <python_api/reference/Day.html>`). Each value is a lowercase weekday name (``monday`` through ``sunday``). For example:
+
+.. code-block:: yaml
+
+   task_weekly:
+     day:
+       - monday
+
+``time:``
+
+A time dependency that holds a node until the given wall-clock time (see :ecflow:`ecflow.Time <python_api/reference/Time.html>`). Each value is an ecFlow time string: a single ``HH:MM`` (optionally prefixed with ``+`` for a time relative to suite or repeated-node start), or a ``start end increment`` series. For example:
+
+.. code-block:: yaml
+
+   task_prep:
+     time:
+       - "03:45"
+
+``today:``
+
+Like ``time:``, but the dependency does not wrap to the following day (see :ecflow:`ecflow.Today <python_api/reference/Today.html>`). Accepts the same values as ``time:``. For example:
+
+.. code-block:: yaml
+
+   task_prep:
+     today:
+       - "09:30"
+
 Repeat Attributes
 ^^^^^^^^^^^^^^^^^
 
@@ -182,40 +267,130 @@ Only one ``repeat_*:`` attribute is allowed per node. The available repeat types
 
 ``repeat_date:``
 
-Repeats over a date range (see :ecflow:`ecflow.RepeatDate <python_api/reference/RepeatDate.html>`). Requires ``variable``, ``start``, and ``end`` (as YYYYMMDD integers); ``step`` is optional (default 1).
+Repeats over a date range (see :ecflow:`ecflow.RepeatDate <python_api/reference/RepeatDate.html>`). Requires ``variable``, ``start``, and ``end``; ``step`` is optional (defaults to  ``1``). See :ref:`ecflow_date_values` for the accepted ``start`` and ``end`` values. For example:
 
 .. code-block:: yaml
 
    suite_forecast:
      repeat_date:
        variable: YMD
-       start: 20240101
-       end: 20240131
+       start: 2024-01-01
+       end: 2024-01-31
        step: 1
 
 ``repeat_datelist:``
 
-Repeats over an explicit list of dates (see :ecflow:`ecflow.RepeatDateList <python_api/reference/RepeatDateList.html>`) (as YYYYMMDD integers). Requires ``variable`` and ``list``.
+Repeats over an explicit list of dates (see :ecflow:`ecflow.RepeatDateList <python_api/reference/RepeatDateList.html>`). Requires ``variable`` and ``list``. See :ref:`ecflow_date_values` for the accepted ``list`` values. For example:
+
+.. code-block:: yaml
+
+   suite_forecast:
+     repeat_datelist:
+       variable: YMD
+       list:
+         - 2024-01-01
+         - 2024-01-15
+         - 2024-02-01
 
 ``repeat_datetime:``
 
-Repeats over a datetime range (see :ecflow:`ecflow.RepeatDateTime <python_api/reference/RepeatDateTime.html>`). Requires ``variable``, ``start``, and ``end`` (as ``YYYYMMDDTHHmmss`` strings); ``step`` (as ``HH:mm:ss``) is optional.
+Repeats over a datetime range (see :ecflow:`ecflow.RepeatDateTime <python_api/reference/RepeatDateTime.html>`). Requires ``variable``, ``start``, and ``end``. See :ref:`ecflow_date_values` for the accepted ``start`` and ``end`` values.
+
+The ``step`` value is optional (defaults to ``24:00:00``), must be positive, and can be written either as
+
+* A quoted ``hours:minutes:seconds`` string, where each part is a whole number of any size (e.g. ``"6:00:00"`` for 6 hours or ``"0:120:0"`` for 120 minutes)
+* A :ref:`!timedelta <custom_yaml_tags>` value.
+
+For example:
+
+.. code-block:: yaml
+
+   suite_forecast:
+     repeat_datetime:
+       variable: DT
+       start: 2024-01-01T06:30:00
+       end: 2024-01-31T00:00:00
+       step: "36:00:00"            # quoted string
+       #     !timedelta 36:00:00   # uwtools-tagged timedelta
 
 ``repeat_day:``
 
-Repeats by day increment (see :ecflow:`ecflow.RepeatDay <python_api/reference/RepeatDay.html>`). Requires ``step``.
+Repeats by day increment (see :ecflow:`ecflow.RepeatDay <python_api/reference/RepeatDay.html>`). Requires ``step``, the number of days between repeats. For example, to repeat every other day:
+
+.. code-block:: yaml
+
+   suite_forecast:
+     repeat_day:
+       step: 2
 
 ``repeat_enumerated:``
 
-Repeats over an explicit list of strings (see :ecflow:`ecflow.RepeatEnumerated <python_api/reference/RepeatEnumerated.html>`). Requires ``variable`` and ``list``.
+Repeats over an explicit list of strings (see :ecflow:`ecflow.RepeatEnumerated <python_api/reference/RepeatEnumerated.html>`). Requires ``variable`` and ``list``. Every item must be a string, so quote items that YAML would otherwise read as another type, e.g. ``"001"`` or ``"true"``:
+
+.. code-block:: yaml
+
+   family_ensemble:
+     repeat_enumerated:
+       variable: MEMBER
+       list:
+         - m01
+         - m02
+         - "003"
 
 ``repeat_int:``
 
-Repeats over an integer range (see :ecflow:`ecflow.RepeatInteger <python_api/reference/RepeatInteger.html>`). Requires ``variable``, ``start``, and ``end``; ``step`` is optional.
+Repeats over an integer range (see :ecflow:`ecflow.RepeatInteger <python_api/reference/RepeatInteger.html>`). Requires ``variable``, ``start``, and ``end``; ``step`` is optional (defaults to ``1``). For example, to repeat over forecast hours 0, 6, 12, ..., 120:
+
+.. code-block:: yaml
+
+   family_post:
+     repeat_int:
+       variable: FHR
+       start: 0
+       end: 120
+       step: 6
 
 ``repeat_string:``
 
-Repeats over an explicit list of strings (see :ecflow:`ecflow.RepeatString <python_api/reference/RepeatString.html>`). Requires ``variable`` and ``list``.
+Repeats over an explicit list of strings (see :ecflow:`ecflow.RepeatString <python_api/reference/RepeatString.html>`). Requires ``variable`` and ``list``. As with ``repeat_enumerated:``, every item must be a string:
+
+.. code-block:: yaml
+
+   family_stages:
+     repeat_string:
+       variable: STAGE
+       list:
+         - prep
+         - run
+         - post
+
+.. _ecflow_date_values:
+
+Date and Datetime Values
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+The ``start`` and ``end`` values of ``repeat_date:`` and ``repeat_datetime:``, and the ``list`` items of ``repeat_datelist:``, can be written in any of the following forms. A time may follow the date after either ``T`` or a space, and a value without a time means ``00:00:00``. All the values in each group below are equivalent:
+
+.. code-block:: yaml
+
+   # 2024-01-01 at 00:00:00
+   - 2024-01-01                       # YAML date
+   - 2024-01-01T00:00:00              # YAML datetime
+   - !datetime 2024-01-01             # uwtools-tagged datetime
+   - "2024-01-01"                     # quoted string
+
+   # 2024-01-01 at 06:30:00
+   - 2024-01-01T06:30:00              # YAML datetime
+   - 2024-01-01 06:30:00              # YAML datetime, space-separated
+   - !datetime 2024-01-01T06:30:00    # uwtools-tagged datetime
+   - "2024-01-01T06:30:00"            # quoted string
+   - "2024-01-01 06:30:00"            # quoted string, space-separated
+
+Quoted strings must match one of the forms shown exactly, i.e. ``YYYY-MM-DD``, optionally followed by ``T`` or a space and ``HH:MM:SS``.
+
+``repeat_datetime:`` requires whole-second precision. A YAML or ``!datetime`` value with a fractional second is rejected rather than rounded or truncated.
+
+Only ``repeat_datetime:`` uses the time. ``repeat_date:`` and ``repeat_datelist:`` produce ``YYYYMMDD`` values in the generated suite definition, so their values must have no time or a time of ``00:00:00``. Any other time is an error.
 
 Task Script Block
 -----------------

@@ -2,12 +2,13 @@
 Granular tests of JSON Schema schemas.
 """
 
-from datetime import timedelta
+from datetime import UTC, date, datetime, timedelta
 from functools import partial
 
 from pytest import fixture, mark
 
 from uwtools.tests.support import schema_validator, with_del, with_set
+from uwtools.utils.time import to_datetime
 
 # Fixtures
 
@@ -706,15 +707,6 @@ def test_schema_ecflow(ecflow_config):
     assert "is not valid" in errors({"ecflow": {}})
 
 
-def test_schema_ecflow_suitedef(ecflow_config):
-    config = ecflow_config["ecflow"]["suitedef"]
-    errors = schema_validator("ecflow", "properties", "ecflow", "properties", "suitedef")
-    # Basic spec:
-    assert not errors(config)
-    # No top-level keys are required:
-    assert not errors({})
-
-
 def test_schema_ecflow_server():
     errors = schema_validator("ecflow", "properties", "ecflow", "properties", "server")
     err = lambda k, v: errors({"ECF_HOME": "/path/to/ecf", k: v})
@@ -762,7 +754,32 @@ def test_schema_ecflow_server():
     assert not err("ECF_MICRODEF", "%")
 
 
-def test_schema_ecflow_suitedef_nested_family():
+def test_schema_ecflow_suitedef(ecflow_config):
+    config = ecflow_config["ecflow"]["suitedef"]
+    errors = schema_validator("ecflow", "properties", "ecflow", "properties", "suitedef")
+    # Basic spec:
+    assert not errors(config)
+    # No top-level keys are required:
+    assert not errors({})
+
+
+def test_schema_ecflow_suitedef_clock():
+    errors = schema_validator("ecflow", "properties", "ecflow", "properties", "suitedef")
+    # clock is accepted on a suite, constrained to an enum:
+    assert not errors({"suite_s": {"clock": "real"}})
+    assert not errors({"suite_s": {"clock": "hybrid"}})
+    assert not errors({"suites_s": {"expand": {"MEM": ["1"]}, "clock": "real"}})
+    assert "'bogus' is not one of" in errors({"suite_s": {"clock": "bogus"}})
+    # clock is suite-only: it is rejected on families and tasks:
+    assert "is not valid under any of the given schemas" in errors(
+        {"suite_s": {"family_f": {"clock": "real"}}}
+    )
+    assert "is not valid under any of the given schemas" in errors(
+        {"suite_s": {"task_t": {"script": {"body": "run.sh"}, "clock": "real"}}}
+    )
+
+
+def test_schema_ecflow_suitedef_family__nested():
     errors = schema_validator("ecflow", "properties", "ecflow", "properties", "suitedef")
     config = {
         "suites_a": {
@@ -775,6 +792,99 @@ def test_schema_ecflow_suitedef_nested_family():
     assert not errors(config)
     # Ensure that the required "expand" key is present:
     assert "'expand' is a required property" in errors(with_del(config, "suites_a", "expand"))
+
+
+def test_schema_ecflow_suitedef_refs_addons_autoarchive():
+    errors = schema_validator("ecflow", "$defs", "addons")
+    # Either days or time is accepted:
+    assert not errors({"autoarchive": {"days": 2}})
+    assert not errors({"autoarchive": {"days": 2, "idle": True}})
+    assert not errors({"autoarchive": {"time": "03:00"}})
+    assert not errors({"autoarchive": {"time": "+01:30", "relative": True, "idle": True}})
+    # Exactly one of days/time is required:
+    assert "is valid under each of" in errors({"autoarchive": {"days": 2, "time": "03:00"}})
+    assert "is not valid under any of the given schemas" in errors({"autoarchive": {}})
+    # days must be a non-negative integer:
+    assert "is less than the minimum of 0" in errors({"autoarchive": {"days": -1}})
+    assert "is not of type 'integer'" in errors({"autoarchive": {"days": "2"}})
+    # time must match HH:MM, optionally prefixed with '+':
+    assert "does not match" in errors({"autoarchive": {"time": "3pm"}})
+    # relative and idle must be booleans:
+    assert "is not of type 'boolean'" in errors({"autoarchive": {"days": 2, "idle": "yes"}})
+    assert "is not of type 'boolean'" in errors({"autoarchive": {"time": "03:00", "relative": 1}})
+    # Additional properties are not allowed:
+    assert "Additional properties are not allowed" in errors({"autoarchive": {"days": 2, "bad": 1}})
+
+
+def test_schema_ecflow_suitedef_refs_addons_autocancel():
+    errors = schema_validator("ecflow", "$defs", "addons")
+    # Either days or time is accepted:
+    assert not errors({"autocancel": {"days": 3}})
+    assert not errors({"autocancel": {"time": "02:00"}})
+    assert not errors({"autocancel": {"time": "+02:00", "relative": True}})
+    # Exactly one of days/time is required:
+    assert "is valid under each of" in errors({"autocancel": {"days": 3, "time": "02:00"}})
+    assert "is not valid under any of the given schemas" in errors({"autocancel": {}})
+    # days must be a non-negative integer:
+    assert "is less than the minimum of 0" in errors({"autocancel": {"days": -1}})
+    # time must match HH:MM, optionally prefixed with '+':
+    assert "does not match" in errors({"autocancel": {"time": "3pm"}})
+    # relative must be a boolean:
+    assert "is not of type 'boolean'" in errors({"autocancel": {"time": "02:00", "relative": 1}})
+    # autocancel has no idle flag, and additional properties are not allowed:
+    assert "Additional properties are not allowed" in errors(
+        {"autocancel": {"days": 3, "idle": True}}
+    )
+
+
+def test_schema_ecflow_suitedef_refs_addons_cron():
+    errors = schema_validator("ecflow", "$defs", "addons")
+    # Each item is a time string or a mapping with a required time:
+    assert not errors({"cron": ["14:00"]})
+    assert not errors({"cron": ["00:00 20:00 00:30"]})
+    assert not errors(
+        {
+            "cron": [
+                {"time": "14:00", "days_of_week": [1, 3, 5], "days_of_month": [1], "months": [6]}
+            ]
+        }
+    )
+    # It's a non-empty list:
+    assert "[] should be non-empty" in errors({"cron": []})
+    # Mapping items require a time:
+    assert "is not valid under any of the given schemas" in errors(
+        {"cron": [{"days_of_week": [1]}]}
+    )
+    # Day/month filters are range-checked:
+    assert "is not valid under any of the given schemas" in errors(
+        {"cron": [{"time": "14:00", "days_of_week": [7]}]}
+    )
+    # Additional properties are not allowed on mapping items:
+    assert "is not valid under any of the given schemas" in errors(
+        {"cron": [{"time": "14:00", "bad": 1}]}
+    )
+
+
+def test_schema_ecflow_suitedef_refs_addons_date():
+    errors = schema_validator("ecflow", "$defs", "addons")
+    # A non-empty list of day.month.year strings, each field optionally wildcarded:
+    assert not errors({"date": ["1.*.*"]})
+    assert not errors({"date": ["31.12.2026", "*.*.*"]})
+    # It's a non-empty list:
+    assert "[] should be non-empty" in errors({"date": []})
+    # Values must match the date pattern:
+    assert "does not match" in errors({"date": ["not-a-date"]})
+
+
+def test_schema_ecflow_suitedef_refs_addons_day():
+    errors = schema_validator("ecflow", "$defs", "addons")
+    # A non-empty list of weekday names:
+    assert not errors({"day": ["monday"]})
+    assert not errors({"day": ["monday", "friday"]})
+    # It's a non-empty list:
+    assert "[] should be non-empty" in errors({"day": []})
+    # Values are constrained to an enum:
+    assert "'funday' is not one of" in errors({"day": ["funday"]})
 
 
 def test_schema_ecflow_suitedef_refs_addons_defstatus():
@@ -850,11 +960,20 @@ def test_schema_ecflow_suitedef_refs_addons_meters():
     assert "[] should be non-empty" in errors({"meters": []})
 
 
-@mark.parametrize("top_level", ["repeat_date", "repeat_int"])
-def test_schema_ecflow_suitedef_refs_addons_repeat_ints(top_level):
+@mark.parametrize(
+    ("top_level", "start", "end"),
+    [
+        ("repeat_date", "2026-01-01", "2026-01-02T00:00:00"),
+        ("repeat_date", "2026-01-01 00:00:00", "2026-01-02 00:00:00"),
+        ("repeat_date", date(2026, 1, 1), date(2026, 1, 2)),
+        ("repeat_date", datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 1, 2, tzinfo=UTC)),
+        ("repeat_int", 20260101, 20260102),
+    ],
+)
+def test_schema_ecflow_suitedef_refs_addons_repeat__bounds(top_level, start, end):
     errors = schema_validator("ecflow", "$defs", "addons")
     # Basic spec:
-    config = {"variable": "MEMBER", "start": 20260101, "end": 20260102}
+    config = {"variable": "MEMBER", "start": start, "end": end}
     assert not errors({top_level: config})
     with_step = {**config, "step": 2}
     assert not errors({top_level: with_step})
@@ -867,12 +986,11 @@ def test_schema_ecflow_suitedef_refs_addons_repeat_ints(top_level):
     )
 
 
-@mark.parametrize("top_level", ["repeat_datelist", "repeat_enumerated", "repeat_string"])
-def test_schema_ecflow_suitedef_refs_addons_repeat_lists(top_level):
+@mark.parametrize("top_level", ["repeat_enumerated", "repeat_string"])
+def test_schema_ecflow_suitedef_refs_addons_repeat__lists(top_level):
     errors = schema_validator("ecflow", "$defs", "addons")
-    type_ = int if top_level == "repeat_datelist" else str
     # Basic spec:
-    config = {"variable": "CYCLE", "list": [type_(i) for i in (20270104, 20270204)]}
+    config = {"variable": "CYCLE", "list": ["20270104", "20270204"]}
     assert not errors({top_level: config})
     # All top-level keys are required:
     for key in ("variable", "list"):
@@ -883,14 +1001,62 @@ def test_schema_ecflow_suitedef_refs_addons_repeat_lists(top_level):
     )
 
 
-def test_schema_ecflow_suitedef_refs_addons_repeat_datetime():
+@mark.parametrize("key", ["end", "start"])
+def test_schema_ecflow_suitedef_refs_addons_repeat_date__rejects_integer(key):
+    errors = schema_validator("ecflow", "$defs", "addons")
+    config = {"variable": "YMD", "start": "2026-01-01", "end": "2026-01-02"}
+    assert "is not of type 'date', 'datetime', 'string'" in errors(
+        {"repeat_date": with_set(config, 20260101, key)}
+    )
+
+
+@mark.parametrize(
+    "items",
+    [
+        ["2027-01-04", "2027-02-04T00:00:00", "2027-03-04 00:00:00"],
+        [date(2027, 1, 4), date(2027, 2, 4)],
+        [datetime(2027, 1, 4, tzinfo=UTC), datetime(2027, 2, 4, tzinfo=UTC)],
+    ],
+)
+def test_schema_ecflow_suitedef_refs_addons_repeat_datelist(items):
     errors = schema_validator("ecflow", "$defs", "addons")
     # Basic spec:
-    config = {"variable": "CYCLE", "start": "20260101T120000", "end": "20260102T123000"}
+    config = {"variable": "CYCLE", "list": items}
+    assert not errors({"repeat_datelist": config})
+    # All top-level keys are required:
+    for key in ("variable", "list"):
+        assert f"'{key}' is a required property" in errors(
+            {"repeat_datelist": with_del(config, key)}
+        )
+    # Additional top-level keys are not allowed:
+    assert "Additional properties are not allowed" in errors(
+        {"repeat_datelist": {**config, "bad_key": "bad_value"}}
+    )
+
+
+def test_schema_ecflow_suitedef_refs_addons_repeat_datelist__rejects_integer():
+    errors = schema_validator("ecflow", "$defs", "addons")
+    config = {"variable": "CYCLE", "list": ["2027-01-04", 20270204]}
+    assert "is not of type 'date', 'datetime', 'string'" in errors({"repeat_datelist": config})
+
+
+@mark.parametrize(
+    ("start", "end"),
+    [
+        ("2026-01-01", "2026-01-02T12:30:00"),
+        ("2026-01-01 06:00:00", "2026-01-02 12:30:00"),
+        (date(2026, 1, 1), date(2026, 1, 2)),
+        (datetime(2026, 1, 1, 12, tzinfo=UTC), datetime(2026, 1, 2, 12, 30, tzinfo=UTC)),
+    ],
+)
+def test_schema_ecflow_suitedef_refs_addons_repeat_datetime(start, end):
+    errors = schema_validator("ecflow", "$defs", "addons")
+    # Basic spec:
+    config = {"variable": "CYCLE", "start": start, "end": end}
     assert not errors({"repeat_datetime": config})
     with_step = {**config, "step": "02:00:00"}
     assert not errors({"repeat_datetime": with_step})
-    # All top-level keys are required:
+    # All top-level keys except step are required:
     for key in ("end", "start", "variable"):
         assert f"'{key}' is a required property" in errors(
             {"repeat_datetime": with_del(config, key)}
@@ -899,6 +1065,43 @@ def test_schema_ecflow_suitedef_refs_addons_repeat_datetime():
     assert "Additional properties are not allowed" in errors(
         {"repeat_datetime": {**config, "bad_key": "bad_value"}}
     )
+
+
+@mark.parametrize("key", ["end", "start"])
+def test_schema_ecflow_suitedef_refs_addons_repeat_datetime__rejects_compact(key):
+    errors = schema_validator("ecflow", "$defs", "addons")
+    config = {"variable": "CYCLE", "start": "2026-01-01", "end": "2026-01-02"}
+    assert "does not match" in errors({"repeat_datetime": with_set(config, "20260101T120000", key)})
+
+
+@mark.parametrize(
+    ("step", "ok"),
+    [
+        ("0:00:01", True),
+        ("00:30:00", True),
+        ("1:00:00", True),
+        ("24:00:00", True),
+        ("100:30:00", True),
+        ("00:120:00", True),
+        ("0:0:90", True),
+        ("01:60:00", True),
+        ("01:00:60", True),
+        ("1:2:3", True),
+        ("0:00:00", False),
+        ("000:00:00", False),
+        ("0:0:0", False),
+        ("01:00", False),
+        ("-1:00:00", False),
+        ("1.5:00:00", False),
+        (3600, False),
+        (timedelta(hours=6), True),
+        (timedelta(hours=100, minutes=30), True),
+    ],
+)
+def test_schema_ecflow_suitedef_refs_addons_repeat_datetime__step(ok, step):
+    errors = schema_validator("ecflow", "$defs", "addons")
+    config = {"variable": "CYCLE", "start": "2026-01-01", "end": "2026-01-02", "step": step}
+    assert not errors({"repeat_datetime": config}) if ok else errors({"repeat_datetime": config})
 
 
 def test_schema_ecflow_suitedef_refs_addons_repeat_day():
@@ -911,6 +1114,31 @@ def test_schema_ecflow_suitedef_refs_addons_repeat_day():
     assert "Additional properties are not allowed" in errors(
         {"repeat_day": {**config, "bad_key": "bad_value"}}
     )
+
+
+def test_schema_ecflow_suitedef_refs_addons_time():
+    errors = schema_validator("ecflow", "$defs", "addons")
+    # A non-empty list of ecFlow time strings (single, relative, or series):
+    assert not errors({"time": ["03:45"]})
+    assert not errors({"time": ["+01:30"]})
+    assert not errors({"time": ["00:00 20:00 00:30"]})
+    assert not errors({"time": ["04:00", "16:00"]})
+    # It's a non-empty list:
+    assert "[] should be non-empty" in errors({"time": []})
+    # Values must match the time pattern:
+    assert "does not match" in errors({"time": ["3pm"]})
+
+
+def test_schema_ecflow_suitedef_refs_addons_today():
+    errors = schema_validator("ecflow", "$defs", "addons")
+    # A non-empty list of ecFlow time strings (single, relative, or series):
+    assert not errors({"today": ["09:30"]})
+    assert not errors({"today": ["+00:15"]})
+    assert not errors({"today": ["00:00 20:00 00:30"]})
+    # It's a non-empty list:
+    assert "[] should be non-empty" in errors({"today": []})
+    # Values must match the time pattern:
+    assert "does not match" in errors({"today": ["3pm"]})
 
 
 def test_schema_ecflow_suitedef_refs_families_expander():
@@ -1828,6 +2056,33 @@ def test_schema_ioda_rundir(ioda_prop):
     # Must be a string:
     assert not errors("/some/path")
     assert "42 is not of type 'string'\n" in errors(42)
+
+
+# iso8601
+
+
+@mark.parametrize(
+    "value",
+    [
+        "2026-11-19",
+        "2026-11-19 00:00:00",
+        "2026-11-19T00:00:00",
+        date(2026, 11, 19),
+        datetime(2026, 11, 19, tzinfo=UTC).replace(tzinfo=None),
+    ],
+)
+def test_schema_iso8601(value, utc):
+    assert not schema_validator("iso8601")(value)
+    parsed = to_datetime(value)
+    assert isinstance(parsed, datetime)
+    assert parsed == utc(2026, 11, 19)
+
+
+@mark.parametrize(
+    "value", ["2026-11", "2026-11-19T", "2026-11-19T00:00", "2026-11-19T00:00:00Z", 42]
+)
+def test_schema_iso8601_invalid(value):
+    assert schema_validator("iso8601")(value)
 
 
 # jedi
@@ -3105,10 +3360,6 @@ def test_schema_ungrib():
     errors = schema_validator("ungrib", "properties", "ungrib")
     # Basic correctness:
     assert not errors(config)
-    # A space in place of 'T' in an ISO8601 timestamp is allowed:
-    assert not errors(
-        with_set(with_set(config, "2025-07-31 00:00:00", "start"), "2025-07-31 12:00:00", "stop")
-    )
     # All top-level keys are required:
     for key in ("execution", "gribfiles", "rundir", "vtable"):
         assert f"'{key}' is a required property" in errors(with_del(config, key))
